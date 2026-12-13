@@ -9,25 +9,90 @@ namespace ArmEmulator
         static void Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
+
+            // Если переданы аргументы командной строки — запускаем неинтерактивный режим
+            if (args.Length > 0)
+            {
+                RunNonInteractive(args);
+                return;
+            }
+
+            // Интерактивный режим (если запущено без аргументов)
             while (true)
             {
                 string asmPath = "program.armasm";
-                Console.Write($"Введите путь к .armasm файлу (Enter для '{asmPath}'): ");
-                string inputPath = Console.ReadLine()?.Trim();
+                Console.Write($"Введите путь к .armasm или .bin файлу (Enter для '{asmPath}'): ");
+                string? inputPath = Console.ReadLine()?.Trim();
                 if (!string.IsNullOrEmpty(inputPath))
                     asmPath = inputPath;
 
                 if (!File.Exists(asmPath))
                 {
                     Console.WriteLine($"Ошибка: файл '{asmPath}' не найден!");
-                    return;
+                    continue;
                 }
 
-                string asmCode = File.ReadAllText(asmPath, Encoding.UTF8);
+                Console.WriteLine("\nВыберите режим работы:");
+                Console.WriteLine("1 - Выполнить программу целиком");
+                Console.WriteLine("2 - Пошаговая отладка (с отображением регистров)");
+                Console.Write("Ваш выбор: ");
+                string choice = Console.ReadLine()?.Trim() ?? "1";
 
-                // 1. Компиляция (Ассемблер)
+                ExecutePipeline(asmPath, isStepMode: choice == "2", interactiveStep: true);
+
+                Console.WriteLine("\nНажмите Enter, чтобы начать заново (или закройте окно)...");
+                Console.ReadLine();
+                Console.WriteLine(new string('=', 60) + "\n");
+            }
+        }
+
+        // Неинтерактивный режим: ArmEmulator.exe --asm program.armasm --run
+        static void RunNonInteractive(string[] args)
+        {
+            string asmPath = "program.armasm";
+            bool isStepMode = false;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--asm" && i + 1 < args.Length)
+                    asmPath = args[++i];
+                else if (args[i] == "--step")
+                    isStepMode = true;
+                else if (args[i] == "--run")
+                    isStepMode = false;
+            }
+
+            if (!File.Exists(asmPath))
+            {
+                Console.Error.WriteLine($"Ошибка: файл '{asmPath}' не найден.");
+                Environment.Exit(1);
+            }
+
+            ExecutePipeline(asmPath, isStepMode, interactiveStep: false);
+        }
+
+        static void ExecutePipeline(string filePath, bool isStepMode, bool interactiveStep)
+        {
+            uint[] machineCode;
+            var disassembler = new Disassembler();
+
+            // Загрузчик: поддерживаем как исходник .armasm, так и готовый бинарный образ .bin
+            if (filePath.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))
+            {
+                byte[] bytes = File.ReadAllBytes(filePath);
+                if (bytes.Length % 4 != 0)
+                {
+                    Console.Error.WriteLine("Ошибка: размер бинарного образа должен быть кратен 4 байтам.");
+                    return;
+                }
+                machineCode = new uint[bytes.Length / 4];
+                Buffer.BlockCopy(bytes, 0, machineCode, 0, bytes.Length);
+                Console.WriteLine($"Загружен бинарный образ '{filePath}' ({bytes.Length} байт).");
+            }
+            else
+            {
+                string asmCode = File.ReadAllText(filePath, Encoding.UTF8);
                 var assembler = new Assembler();
-                uint[] machineCode;
                 try
                 {
                     machineCode = assembler.Assemble(asmCode);
@@ -38,76 +103,76 @@ namespace ArmEmulator
                     return;
                 }
 
-                // 2. Дизассемблирование (проверка обратного перевода)
-                var disassembler = new Disassembler();
-                Console.WriteLine("\n=== ДИЗАССЕМБЛЕРНЫЙ ЛИСТИНГ ===");
-                Console.WriteLine(disassembler.DisassembleProgram(machineCode));
+                // Сохраняем скомпилированный образ на внешний носитель (program.bin)
+                byte[] binBytes = new byte[machineCode.Length * 4];
+                Buffer.BlockCopy(machineCode, 0, binBytes, 0, binBytes.Length);
+                File.WriteAllBytes("program.bin", binBytes);
+            }
 
-                // 3. Инициализация периферии и процессора
-                var printer = new PrinterDevice();
-                var tape = new TapeDevice("Hello from ARM tape! 12345\n");
+            Console.WriteLine("\n=== ДИЗАССЕМБЛЕРНЫЙ ЛИСТИНГ ===");
+            Console.WriteLine(disassembler.DisassembleProgram(machineCode));
 
-                // Если рядом лежит tape.txt — загружаем данные с него
-                if (File.Exists("tape.txt"))
-                    tape.LoadFromFile("tape.txt");
+            var printer = new PrinterDevice();
+            var tape = new TapeDevice("Hello from ARM tape! 12345\n");
 
-                var bus = new MemoryBus(printer, tape);
-                bus.LoadProgram(machineCode);
+            // Ищем tape.txt либо рядом с exe, либо рядом с запускаемым файлом программы
+            string? fileDir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+            string localTape = fileDir != null ? Path.Combine(fileDir, "tape.txt") : "tape.txt";
+            if (File.Exists("tape.txt"))
+                tape.LoadFromFile("tape.txt");
+            else if (File.Exists(localTape))
+                tape.LoadFromFile(localTape);
 
-                var cpu = new ArmCpu(bus);
+            var bus = new MemoryBus(printer, tape);
+            bus.LoadProgram(machineCode);
+            var cpu = new ArmCpu(bus);
 
-                Console.WriteLine($"Содержимое ленты: \"{tape.DumpTape().Trim()}\"");
-                Console.WriteLine("\nВыберите режим работы:");
-                Console.WriteLine("1 - Выполнить программу целиком");
-                Console.WriteLine("2 - Пошаговая отладка (с отображением регистров)");
-                Console.Write("Ваш выбор: ");
-                string choice = Console.ReadLine() ?? "1";
+            Console.WriteLine($"Содержимое ленты: \"{tape.DumpTape().Trim()}\"");
+            Console.WriteLine("\n=== ВЫВОД ПРИНТЕРА ===");
 
-                Console.WriteLine("\n=== ВЫВОД ПРИНТЕРА ===");
-
-                if (choice == "2")
+            if (isStepMode)
+            {
+                bool autoRun = false;
+                while (!cpu.IsHalted)
                 {
-                    bool autoRun = false;
-                    while (!cpu.IsHalted)
+                    uint currentPc = cpu.PC;
+                    uint rawInst = bus.ReadWord(currentPc);
+                    string disasm = disassembler.DisassembleInstruction(rawInst);
+
+                    cpu.Step();
+
+                    if (!autoRun)
                     {
-                        uint currentPc = cpu.PC;
-                        uint rawInst = bus.ReadWord(currentPc);
-                        string disasm = disassembler.DisassembleInstruction(rawInst);
-
-                        cpu.Step();
-
-                        if (!autoRun)
+                        Console.WriteLine($"\n[PC: 0x{currentPc:X4}] Выполнили: {disasm}");
+                        PrintRegisters(cpu);
+                        if (interactiveStep)
                         {
-                            Console.WriteLine($"\n[PC: 0x{currentPc:X4}] Выполнили: {disasm}");
-                            PrintRegisters(cpu);
-                            Console.Write("Enter — след. такт | 'r' — довыполнить до конца | 'q' — выход: ");
+                            Console.Write("Enter — след. такт | 'r' — до конца | 'q' — выход: ");
                             string cmd = Console.ReadLine()?.Trim().ToLower() ?? "";
                             if (cmd == "q") break;
                             if (cmd == "r") autoRun = true;
                         }
                     }
                 }
-                else
-                {
-                    int safetyCounter = 0;
-                    while (!cpu.IsHalted && safetyCounter < 10000)
-                    {
-                        cpu.Step();
-                        safetyCounter++;
-                    }
-                }
-
-                // Сохраняем распечатку принтера в файл для отчёта
-                string projectDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\.."));
-                string outputPath = Path.Combine(projectDir, "printer_output.txt");
-                printer.SavePaperToFile(outputPath);
-
-
-                Console.WriteLine("\n\n=== ВЫПОЛНЕНИЕ ЗАВЕРШЕНО ===");
-                Console.WriteLine("Результат печати также сохранён в файл 'printer_output.txt'.");
-                PrintRegisters(cpu);
-                Console.ReadKey();
             }
+            else
+            {
+                int safetyCounter = 0;
+                while (!cpu.IsHalted && safetyCounter < 10000)
+                {
+                    cpu.Step();
+                    safetyCounter++;
+                }
+            }
+
+            string projectDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\.."));
+            string outputPath = Directory.Exists(projectDir)
+                ? Path.Combine(projectDir, "printer_output.txt")
+                : "printer_output.txt";
+            printer.SavePaperToFile(outputPath);
+
+            Console.WriteLine("\n\n=== ВЫПОЛНЕНИЕ ЗАВЕРШЕНО ===");
+            PrintRegisters(cpu);
         }
 
         static void PrintRegisters(ArmCpu cpu)
