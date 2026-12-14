@@ -1,3 +1,4 @@
 <Solution>
+  <Project Path="ArmEmulator.Tests/ArmEmulator.Tests.csproj" />
   <Project Path="ArmEmulator/ArmEmulator.csproj" />
 </Solution>
