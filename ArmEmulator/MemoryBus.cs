@@ -24,13 +24,12 @@ namespace ArmEmulator
 
         public byte ReadByte(uint address)
         {
-            address &= 0xFFFF; // Ограничиваем 64 КБ
+            if (address > 0xFFFF)
+                throw new ArgumentOutOfRangeException(nameof(address), $"Выход за пределы памяти (64 КБ): 0x{address:X}");
 
-            // Область принтера: 0xFF00 - 0xFF03
             if (address >= 0xFF00 && address <= 0xFF03)
                 return Printer.ReadByte(address - 0xFF00);
 
-            // Область ленты: 0xFF10 - 0xFF13
             if (address >= 0xFF10 && address <= 0xFF13)
                 return Tape.ReadByte(address - 0xFF10);
 
@@ -39,7 +38,8 @@ namespace ArmEmulator
 
         public void WriteByte(uint address, byte value)
         {
-            address &= 0xFFFF;
+            if (address > 0xFFFF)
+                throw new ArgumentOutOfRangeException(nameof(address), $"Выход за пределы памяти (64 КБ): 0x{address:X}");
 
             if (address >= 0xFF00 && address <= 0xFF03)
             {
@@ -56,9 +56,11 @@ namespace ArmEmulator
             _ram[address] = value;
         }
 
-        // Чтение 32-битного слова (Little-Endian)
         public uint ReadWord(uint address)
         {
+            if (address % 4 != 0)
+                throw new InvalidOperationException($"Невыравненный доступ к 32-битному слову по адресу 0x{address:X4}");
+
             uint b0 = ReadByte(address);
             uint b1 = ReadByte(address + 1);
             uint b2 = ReadByte(address + 2);
@@ -66,9 +68,11 @@ namespace ArmEmulator
             return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
         }
 
-        // Запись 32-битного слова (Little-Endian)
         public void WriteWord(uint address, uint value)
         {
+            if (address % 4 != 0)
+                throw new InvalidOperationException($"Невыравненный доступ к 32-битному слову по адресу 0x{address:X4}");
+
             WriteByte(address, (byte)(value & 0xFF));
             WriteByte(address + 1, (byte)((value >> 8) & 0xFF));
             WriteByte(address + 2, (byte)((value >> 16) & 0xFF));

@@ -137,6 +137,10 @@ namespace ArmEmulator
                 case Opcode.BX:
                     PC = Regs[inst.Rn];
                     break;
+
+                default:
+                    throw new InvalidOperationException($"Неизвестный код операции (Opcode): 0x{(uint)inst.Op:X2} по адресу 0x{PC - 4:X4}");
+
             }
         }
 
