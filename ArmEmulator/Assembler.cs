@@ -15,14 +15,13 @@ namespace ArmEmulator
             var lines = sourceCode.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
             var cleanLines = new List<(int LineNum, string Code)>();
 
-            // 1-Й ПРОХОД: очистка от комментариев и сбор адресов меток
+            // 1-Й ПРОХОД: очистка от комментариев и сбор адресов меток (включая секции .data и .word)
             uint currentAddress = 0;
             for (int i = 0; i < lines.Length; i++)
             {
                 string line = StripComments(lines[i]).Trim();
                 if (string.IsNullOrEmpty(line)) continue;
 
-                // Проверяем, есть ли метка в начале строки (например, "LOOP: ADD R0, R0, #1")
                 int colonIndex = line.IndexOf(':');
                 if (colonIndex != -1)
                 {
@@ -34,20 +33,52 @@ namespace ArmEmulator
                     line = line.Substring(colonIndex + 1).Trim();
                 }
 
-                if (!string.IsNullOrEmpty(line))
+                if (string.IsNullOrEmpty(line)) continue;
+
+                // Директивы секций (.text / .data) не занимают места в памяти
+                if (line.Equals(".text", StringComparison.OrdinalIgnoreCase) ||
+                    line.Equals(".data", StringComparison.OrdinalIgnoreCase))
                 {
-                    cleanLines.Add((i + 1, line));
-                    currentAddress += 4; // Каждая инструкция занимает 4 байта
+                    continue;
+                }
+
+                cleanLines.Add((i + 1, line));
+
+                // Директива .word выделяет по 4 байта на каждое перечисленное число
+                if (line.StartsWith(".word", StringComparison.OrdinalIgnoreCase))
+                {
+                    string valuesPart = line.Substring(5).Trim();
+                    var items = valuesPart.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                    if (items.Length == 0)
+                        throw new Exception($"Строка {i + 1}: директива .word требует хотя бы одно значение");
+
+                    currentAddress += (uint)(items.Length * 4);
+                }
+                else
+                {
+                    currentAddress += 4;
                 }
             }
 
-            // 2-Й ПРОХОД: генерация машинного кода
-            var machineCode = new List<uint>();
+            // 2-Й ПРОХОД: генерация машинного кода и данных
+            var machineWords = new List<uint>();
             foreach (var (lineNum, code) in cleanLines)
             {
                 try
                 {
-                    machineCode.Add(ParseInstruction(code));
+                    if (code.StartsWith(".word", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string valuesPart = code.Substring(5).Trim();
+                        var items = valuesPart.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                        foreach (var item in items)
+                        {
+                            machineWords.Add(ParseWordData(item.Trim()));
+                        }
+                    }
+                    else
+                    {
+                        machineWords.Add(ParseInstruction(code));
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -55,20 +86,31 @@ namespace ArmEmulator
                 }
             }
 
-            return machineCode.ToArray();
+            return machineWords.ToArray();
+        }
+
+        private uint ParseWordData(string token)
+        {
+            if (_labels.TryGetValue(token, out uint labelAddr))
+                return labelAddr;
+
+            if (token.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                return uint.Parse(token.Substring(2), NumberStyles.HexNumber);
+
+            if (token.StartsWith("-"))
+                return unchecked((uint)int.Parse(token));
+
+            return uint.Parse(token);
         }
 
         private uint ParseInstruction(string line)
         {
-            // Отделяем мнемонику от операндов
             int firstSpace = line.IndexOfAny(new[] { ' ', '\t' });
             string mnemonic = firstSpace == -1 ? line : line.Substring(0, firstSpace);
             string operandsPart = firstSpace == -1 ? "" : line.Substring(firstSpace + 1).Trim();
 
             var (op, cond) = ParseMnemonic(mnemonic);
             var inst = new DecodedInstruction { Op = op, Cond = cond };
-
-            // Разбиваем операнды по запятым (учитывая квадратные скобки [Rn, #off])
             var args = SplitOperands(operandsPart);
 
             switch (op)
@@ -80,11 +122,10 @@ namespace ArmEmulator
                 case Opcode.B:
                 case Opcode.BL:
                     if (args.Length != 1) throw new Exception("Ожидалась метка или адрес");
-                    string target = args[0];
-                    if (_labels.TryGetValue(target, out uint addr))
-                        inst.Target21 = addr;
-                    else
-                        inst.Target21 = (uint)ParseImmediate(target);
+                    string target = args[0].Trim();
+                    inst.Target21 = _labels.TryGetValue(target, out uint addr)
+                        ? addr
+                        : (uint)ParseImmediate(target);
                     break;
 
                 case Opcode.BX:
@@ -136,7 +177,6 @@ namespace ArmEmulator
             raw = raw.ToUpperInvariant();
             Condition cond = Condition.AL;
 
-            // Проверяем, заканчивается ли команда на суффикс условия (EQ, NE, GT, LT)
             if (raw.Length > 2 && raw != "HLT" && raw != "SUB")
             {
                 string suffix = raw.Substring(raw.Length - 2);
@@ -159,7 +199,11 @@ namespace ArmEmulator
             if (token.StartsWith("#"))
             {
                 inst.IsImmediate = true;
-                inst.Imm13 = ParseImmediate(token);
+                string rawVal = token.Substring(1).Trim();
+                // Поддержка загрузки адреса метки данных: MOV R2, #ARRAY
+                inst.Imm13 = _labels.TryGetValue(rawVal, out uint labelAddr)
+                    ? (int)labelAddr
+                    : ParseImmediate(token);
             }
             else
             {
@@ -219,8 +263,7 @@ namespace ArmEmulator
         private static string[] SplitOperands(string operands)
         {
             if (string.IsNullOrWhiteSpace(operands)) return Array.Empty<string>();
-            // Разделяем по запятым, которые НЕ находятся внутри [...]
-            return Regex.Split(operands, @",(?![^\[]*\])");
+            return Regex.Split(operands, @",(?![^\(]*\))");
         }
     }
 }
