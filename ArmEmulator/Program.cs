@@ -21,16 +21,28 @@ namespace ArmEmulator
             while (true)
             {
                 string asmPath = "program.armasm";
-                Console.Write($"Введите путь к .armasm или .bin файлу (Enter для '{asmPath}'): ");
+                Console.Write($"Введите путь к .armasm или .bin файлу (Enter для '{asmPath}', 'q' для выхода): ");
                 string? inputPath = Console.ReadLine()?.Trim();
+
+                if (inputPath != null && (inputPath.Equals("q", StringComparison.OrdinalIgnoreCase) ||
+                                          inputPath.Equals("exit", StringComparison.OrdinalIgnoreCase)))
+                {
+                    break;
+                }
+
                 if (!string.IsNullOrEmpty(inputPath))
                     asmPath = inputPath;
 
+                // Если файла нет в текущей папке запуска, проверяем подпапку проекта ArmEmulator/
+                if (!File.Exists(asmPath) && File.Exists(Path.Combine("ArmEmulator", asmPath)))
+                    asmPath = Path.Combine("ArmEmulator", asmPath);
+
                 if (!File.Exists(asmPath))
                 {
-                    Console.WriteLine($"Ошибка: файл '{asmPath}' не найден!");
+                    Console.WriteLine($"Ошибка: файл '{asmPath}' не найден!\n");
                     continue;
                 }
+
 
                 Console.WriteLine("\nВыберите режим работы:");
                 Console.WriteLine("1 - Выполнить программу целиком");
@@ -45,7 +57,6 @@ namespace ArmEmulator
                 Console.WriteLine(new string('=', 60) + "\n");
             }
         }
-
         // Неинтерактивный режим: ArmEmulator.exe --asm program.armasm --run
         static void RunNonInteractive(string[] args)
         {

@@ -159,5 +159,33 @@ namespace ArmEmulator.Tests
             while (!cpu.IsHalted) cpu.Step();
             Assert.Equal(350u, cpu.Regs[0]);
         }
+
+        [Fact]
+        public void Test_ArraySumWithSubroutine_Returns100()
+        {
+            var (cpu, _, _, _) = CreateSystem(@"
+            .text
+                MOV R2, #ARRAY
+                MOV R3, #4
+                MOV R0, #0
+            SUM_LOOP:
+                CMP R3, #0
+                BEQ FINISH
+                LDR R1, [R2, #0]
+                BL ADD_TO_SUM
+                ADD R2, R2, #4
+                SUB R3, R3, #1
+                B SUM_LOOP
+            FINISH:
+                HLT
+            ADD_TO_SUM:
+                ADD R0, R0, R1
+                BX LR
+            .data
+            ARRAY:
+                .word 10, 20, 30, 40");
+            while (!cpu.IsHalted) cpu.Step();
+            Assert.Equal(100u, cpu.Regs[0]);
+        }
     }
 }

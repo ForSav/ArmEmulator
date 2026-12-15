@@ -1,1 +1,1 @@
-hello, processor! test ARMv7!
+ARMv7!
