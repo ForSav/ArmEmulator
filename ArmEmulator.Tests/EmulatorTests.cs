@@ -142,5 +142,22 @@ namespace ArmEmulator.Tests
             var bus = new MemoryBus(new PrinterDevice(), new TapeDevice());
             Assert.Throws<InvalidOperationException>(() => bus.ReadWord(2));
         }
+
+        [Fact]
+        public void Test_Assembler_DataSectionAndWordDirective()
+        {
+            var (cpu, _, _, _) = CreateSystem(@"
+            .text
+                MOV R2, #NUMBERS
+                LDR R0, [R2, #0]
+                LDR R1, [R2, #4]
+                ADD R0, R0, R1
+                HLT
+            .data
+            NUMBERS:
+                .word 100, 250");
+            while (!cpu.IsHalted) cpu.Step();
+            Assert.Equal(350u, cpu.Regs[0]);
+        }
     }
 }

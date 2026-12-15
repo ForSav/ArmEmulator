@@ -263,7 +263,24 @@ namespace ArmEmulator
         private static string[] SplitOperands(string operands)
         {
             if (string.IsNullOrWhiteSpace(operands)) return Array.Empty<string>();
-            return Regex.Split(operands, @",(?![^\(]*\))");
+
+            var result = new List<string>();
+            int bracketDepth = 0;
+            int start = 0;
+
+            for (int i = 0; i < operands.Length; i++)
+            {
+                if (operands[i] == '[') bracketDepth++;
+                else if (operands[i] == ']') bracketDepth--;
+                else if (operands[i] == ',' && bracketDepth == 0)
+                {
+                    result.Add(operands.Substring(start, i - start).Trim());
+                    start = i + 1;
+                }
+            }
+
+            result.Add(operands.Substring(start).Trim());
+            return result.ToArray();
         }
     }
 }
