@@ -1,4 +1,5 @@
 ﻿using System;
+using System.IO;
 using Xunit;
 using ArmEmulator;
 
@@ -6,7 +7,8 @@ namespace ArmEmulator.Tests
 {
     public class EmulatorTests
     {
-        private (ArmCpu cpu, MemoryBus bus, PrinterDevice printer, TapeDevice tape) CreateSystem(string asm, string tapeData = "")
+        private (ArmCpu cpu, MemoryBus bus, PrinterDevice printer, TapeDevice tape) CreateSystem(
+            string asm, string tapeData = "")
         {
             var code = new Assembler().Assemble(asm);
             var printer = new PrinterDevice();
@@ -72,7 +74,8 @@ namespace ArmEmulator.Tests
         [Fact]
         public void Test_Bitwise_And_Shifts()
         {
-            var (cpu, _, _, _) = CreateSystem("MOV R0, #0xFF\nLSL R1, R0, #8\nLSR R2, R1, #4\nAND R3, R0, #0x0F\nHLT");
+            var (cpu, _, _, _) = CreateSystem(
+                "MOV R0, #0xFF\nLSL R1, R0, #8\nLSR R2, R1, #4\nAND R3, R0, #0x0F\nHLT");
             while (!cpu.IsHalted) cpu.Step();
             Assert.Equal(0xFF00u, cpu.Regs[1]);
             Assert.Equal(0x0FF0u, cpu.Regs[2]);
@@ -82,7 +85,8 @@ namespace ArmEmulator.Tests
         [Fact]
         public void Test_Memory_LoadStoreWord_And_Byte()
         {
-            var (cpu, _, _, _) = CreateSystem("MOV R0, #0x100\nMOV R1, #42\nSTR R1, [R0, #0]\nLDR R2, [R0, #0]\nHLT");
+            var (cpu, _, _, _) = CreateSystem(
+                "MOV R0, #0x100\nMOV R1, #42\nSTR R1, [R0, #0]\nLDR R2, [R0, #0]\nHLT");
             while (!cpu.IsHalted) cpu.Step();
             Assert.Equal(42u, cpu.Regs[2]);
         }
@@ -144,6 +148,13 @@ namespace ArmEmulator.Tests
         }
 
         [Fact]
+        public void Test_Memory_ThrowsOnOutOfBounds()
+        {
+            var bus = new MemoryBus(new PrinterDevice(), new TapeDevice());
+            Assert.Throws<ArgumentOutOfRangeException>(() => bus.ReadByte(0x10000));
+        }
+
+        [Fact]
         public void Test_Assembler_DataSectionAndWordDirective()
         {
             var (cpu, _, _, _) = CreateSystem(@"
@@ -186,6 +197,89 @@ namespace ArmEmulator.Tests
                 .word 10, 20, 30, 40");
             while (!cpu.IsHalted) cpu.Step();
             Assert.Equal(100u, cpu.Regs[0]);
+        }
+
+        [Fact]
+        public void Test_FullCycle_AssembleSaveImageLoadAndExecute()
+        {
+            string asm = "MOV R0, #21\nADD R0, R0, #21\nHLT";
+            uint[] code = new Assembler().Assemble(asm);
+            string tempFile = Path.Combine(Path.GetTempPath(), $"arm1_{Guid.NewGuid():N}.bin");
+
+            try
+            {
+                ImageLoader.SaveImageToFile(tempFile, code, loadAddress: 0x0100, entryPoint: 0x0100);
+
+                var bus = new MemoryBus(new PrinterDevice(), new TapeDevice());
+                var loaded = ImageLoader.LoadImageFromFile(tempFile, bus);
+
+                Assert.Equal(0x0100u, loaded.LoadAddress);
+                Assert.Equal(0x0100u, loaded.EntryPoint);
+
+                var cpu = new ArmCpu(bus) { PC = loaded.EntryPoint };
+                int steps = 0;
+                while (!cpu.IsHalted && steps++ < 100) cpu.Step();
+
+                Assert.True(cpu.IsHalted);
+                Assert.Equal(42u, cpu.Regs[0]);
+            }
+            finally
+            {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
+        }
+
+        [Fact]
+        public void Test_Bootloader_LoadImageFromTape()
+        {
+            uint[] code = new Assembler().Assemble("MOV R0, #77\nHLT");
+            var programTape = new TapeDevice();
+            ImageLoader.WriteImageToTape(programTape, code, loadAddress: 0x0200, entryPoint: 0x0200);
+
+            var bus = new MemoryBus(new PrinterDevice(), new TapeDevice());
+            var loaded = ImageLoader.LoadImageFromTape(programTape, bus);
+
+            Assert.Equal(0x0200u, loaded.EntryPoint);
+
+            var cpu = new ArmCpu(bus) { PC = loaded.EntryPoint };
+            while (!cpu.IsHalted) cpu.Step();
+
+            Assert.Equal(77u, cpu.Regs[0]);
+        }
+
+        [Fact]
+        public void Test_ImageLoader_ThrowsOnInvalidSignature()
+        {
+            byte[] badImage = new byte[24];
+            var bus = new MemoryBus(new PrinterDevice(), new TapeDevice());
+            Assert.Throws<InvalidDataException>(() => ImageLoader.LoadImageFromBytes(badImage, bus));
+        }
+
+        [Fact]
+        public void Test_ImageLoader_ThrowsOnChecksumMismatch()
+        {
+            uint[] code = new Assembler().Assemble("MOV R0, #1\nHLT");
+            byte[] image = ImageLoader.BuildImage(code);
+            image[ImageLoader.HeaderSize] ^= 0xFF; // портим первый байт кода
+
+            var bus = new MemoryBus(new PrinterDevice(), new TapeDevice());
+            Assert.Throws<InvalidDataException>(() => ImageLoader.LoadImageFromBytes(image, bus));
+        }
+
+        [Fact]
+        public void Test_ImageLoader_ThrowsWhenLoadCrossesMmio()
+        {
+            uint[] code = new Assembler().Assemble("HLT");
+            byte[] image = ImageLoader.BuildImage(code);
+
+            // Вручную портим LoadAddress на 0xFF00, чтобы проверка выполнялась в LoadImageFromBytes
+            image[4] = 0x00;
+            image[5] = 0xFF;
+            image[6] = 0x00;
+            image[7] = 0x00;
+
+            var bus = new MemoryBus(new PrinterDevice(), new TapeDevice());
+            Assert.Throws<InvalidOperationException>(() => ImageLoader.LoadImageFromBytes(image, bus));
         }
     }
 }
