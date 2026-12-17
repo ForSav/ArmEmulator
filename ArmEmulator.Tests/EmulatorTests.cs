@@ -272,7 +272,7 @@ namespace ArmEmulator.Tests
             uint[] code = new Assembler().Assemble("HLT");
             byte[] image = ImageLoader.BuildImage(code);
 
-            // Вручную портим LoadAddress на 0xFF00, чтобы проверка выполнялась в LoadImageFromBytes
+            // Вручную меняем LoadAddress на 0xFF00 (little-endian: байты 4..7)
             image[4] = 0x00;
             image[5] = 0xFF;
             image[6] = 0x00;
