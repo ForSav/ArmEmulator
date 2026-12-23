@@ -6,7 +6,7 @@
 
 ## Демонстрация работы
 
-<video src="https://github.com/user-attachments/assets/b9323d7a-bcaf-4d46-8da8-ed458f0066a6" controls width="100%"></video>
+https://github.com/user-attachments/assets/b9323d7a-bcaf-4d46-8da8-ed458f0066a6
 
 > Если видео не воспроизводится прямо в просмотрщике Markdown, откройте его по прямой ссылке: [demo.mp4](https://github.com/user-attachments/assets/b9323d7a-bcaf-4d46-8da8-ed458f0066a6).
 >
