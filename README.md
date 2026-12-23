@@ -4,6 +4,14 @@
 
 > **Важно:** это учебная ARM-inspired ISA с унифицированным 32-битным форматом слова. Она не является побитово совместимой с физическим ARMv4T/ARMv7 и не претендует на бинарную совместимость с ARM-кодом.
 
+## Демонстрация работы
+
+<video src="https://github.com/user-attachments/assets/b9323d7a-bcaf-4d46-8da8-ed458f0066a6" controls width="100%"></video>
+
+> Если видео не воспроизводится прямо в просмотрщике Markdown, откройте его по прямой ссылке: [demo.mp4](https://github.com/user-attachments/assets/b9323d7a-bcaf-4d46-8da8-ed458f0066a6).
+>
+> В демонстрации показан полный цикл: сборка `.armasm` → генерация образа ARM1 → загрузка в RAM → выполнение с пошаговым выводом регистров, флагов CPSR, листинга дизассемблера и вывода на MMIO-принтер.
+
 ## Возможности
 
 - Вычислительное ядро с 16 регистрами (`R0–R15`), `SP`, `LR`, `PC` и флагами `CPSR` (`N, Z, C, V`).
@@ -19,7 +27,8 @@
 
 ## Требования
 
-- .NET SDK (Windows, Linux или macOS).
+- **.NET SDK 10.0** (Windows, Linux или macOS) — включает среду выполнения .NET 10.
+- Проект собирается под `net10.0`; для запуска уже собранного бинарника достаточно .NET 10 Runtime.
 
 ## Структура проекта
 
@@ -219,20 +228,24 @@ I = 0:
 
 ### 3.1. Грамматика языка ассемблера (EBNF, 1 страница)
 
-Ассемблер двухпроходный, регистронезависимый для мнемоник, регистров и меток.
+Ассемблер двухпроходный, регистронезависимый для мнемоник, регистров, меток и директив.
 
 ```ebnf
 (* ─── Структура файла ─── *)
 Program         = { Line } ;
-Line            = [ LabelDef ] [ Statement ] [ Comment ] NewLine | Comment NewLine | NewLine ;
+Line            = [ LabelDef ] [ Statement ] [ Comment ] NewLine
+                | Comment NewLine
+                | NewLine ;
 LabelDef        = Identifier ":" ;
 Comment         = ( ";" | "//" ) { AnyCharExceptNewLine } ;
+                (* комментарий отрезается до разбора метки/инструкции;
+                   допустим в конце строки после инструкции *)
 
 (* ─── Директивы и секции ─── *)
 Statement       = Directive | Instruction ;
 Directive       = SectionDir | WordDir ;
-SectionDir      = ".text" | ".data" ;                   (* не занимают памяти *)
-WordDir         = ".word" WordList ;
+SectionDir      = ".text" | ".data" ;                   (* только отдельной строкой; памяти не занимают *)
+WordDir         = ".word" WordList ;                    (* минимум одно значение *)
 WordList        = WordData { "," WordData } ;
 WordData        = Integer | HexLiteral | Identifier ;   (* метка → её адрес *)
 
@@ -243,8 +256,10 @@ BaseOp          = "NOP" | "HLT" | "MOV" | "ADD" | "SUB" | "MUL"
                 | "AND" | "ORR" | "EOR" | "LSL" | "LSR" | "CMP"
                 | "LDR" | "STR" | "LDRB" | "STRB" | "B" | "BL" | "BX" ;
 CondSuffix      = "EQ" | "NE" | "GT" | "LT" ;
-                (* Парсер выделяет суффикс, если длина мнемоники > 2,
-                   мнемоника != "HLT" и != "SUB", а суффикс != "AL" *)
+                (* ParseMnemonic: если len(raw) > 2, raw != "HLT",
+                   raw != "SUB" и последние 2 символа — один из EQ/NE/GT/LT,
+                   то суффикс отрезается. HLT исключён, т.к. оканчивается на LT.
+                   SUBEQ/SUBLT работают; голый SUB не затрагивается. *)
 
 (* ─── Операнды по типам команд ─── *)
 Operands        = ε                                     (* NOP, HLT *)
@@ -255,15 +270,15 @@ Operands        = ε                                     (* NOP, HLT *)
                                                            ORR, EOR, LSL, LSR *)
                 | Reg "," MemOperand ;                  (* LDR, STR, LDRB, STRB *)
 
-Target          = Identifier | Integer | HexLiteral ;   (* адрес 21 бит *)
+Target          = Identifier | Integer | HexLiteral ;   (* метка — до 0xFF00; числовая цель ограничена -4096..4095 *)
 Op2             = "#" ImmValue | Reg ;
-ImmValue        = Integer | HexLiteral | Identifier ;   (* метка → Imm13 *)
-MemOperand      = "[" Reg [ "," ImmValue ] "]" ;        (* offset по умолчанию 0 *)
+ImmValue        = Integer | HexLiteral | Identifier ;   (* #метка кодируется в Imm13 *)
+MemOperand      = "[" Reg [ "," [ "#" ] ImmValue ] "]" ; (* offset по умолчанию 0 *)
 
 (* ─── Лексемы ─── *)
 Reg             = ( "R" | "r" ) Digit { Digit }         (* 0..15 *)
                 | "SP" | "LR" | "PC" ;
-Identifier      = Letter { Letter | Digit | "_" } ;
+Identifier      = Letter { Letter | Digit | "_" } ;      (* на практике — любой токен до ':' *)
 Integer         = [ "-" ] Digit { Digit } ;
 HexLiteral      = "0x" HexDigit { HexDigit } ;          (* также 0X *)
 Digit           = "0" | "1" | ... | "9" ;
@@ -272,8 +287,9 @@ Letter          = "A".."Z" | "a".."z" ;
 
 **Ограничения парсера:**
 - `ImmValue` (константа/смещение) должен лежать в диапазоне `-4096..4095` (13 бит со знаком).
+- Числовая цель `B`/`BL` также проходит через `ParseImmediate` и ограничена `-4096..4095`; метки ограничены адресным пространством (`< 0xFF00`).
 - Регистры `SP`, `LR`, `PC` соответствуют `R13`, `R14`, `R15`.
-- В `ParseMnemonic` суффикс `EQ/NE/GT/LT` не выделяется у `HLT` и `SUB`.
+- В `ParseMnemonic` суффикс `EQ/NE/GT/LT` не выделяется у `HLT` (оканчивается на `LT`) и `SUB`.
 - Директивы `.byte`, `.ascii`, `.asciz` и выражения (`label + 4`) не поддерживаются.
 - Загрузка адреса метки через `MOV Rd, #LABEL` также укладывается в 13-битный знаковый диапазон (метка должна быть `< 0x1000`).
 
@@ -340,29 +356,30 @@ ARRAY:
 ### 4.1. Карта памяти (64 КБ, плоское адресное пространство)
 
 ```text
-  Адрес (hex)      Содержимое                                   Ограничения / поведение
- ┌──────────────┬──────────────────────────────────────────────┬──────────────────────────────────────┐
- │ 0x0000       │ .text (код) + .data (.word), подряд          │ LoadAddress/EntryPoint по умолчанию  │
- │      ↓       │ (метки, массивы)                             │ ImageLoader: load + size <= 0xFF00    │
- ├──────────────┼──────────────────────────────────────────────┼──────────────────────────────────────┤
- │   ...        │ Свободная RAM / стек (растёт вниз от 0xFF00) │ SP = 0xFF00 после Reset()            │
- │      ↑       │                                              │                                      │
- ├──────────────┼──────────────────────────────────────────────┼──────────────────────────────────────┤
- │ 0xFEFF       │ Верхняя граница RAM для образов              │ RamLimit = 0xFF00                    │
- ├──────────────┼──────────────────────────────────────────────┼──────────────────────────────────────┤
- │ 0xFF00       │ Printer: DATA   (W) — символ на печать       │ PrinterDevice                        │
- │ 0xFF01       │ Printer: STATUS (R) — 0x01 = готов           │ PrinterDevice                        │
- │ 0xFF02–03    │ Printer: RESERVED                            │ PrinterDevice                        │
- │ 0xFF04–0xFF0F│ Резерв (падение в _ram)                      │ Не для кода/данных                   │
- ├──────────────┼──────────────────────────────────────────────┼──────────────────────────────────────┤
- │ 0xFF10       │ Tape: DATA_R (R) — чтение + сдвиг головки    │ TapeDevice                           │
- │ 0xFF11       │ Tape: DATA_W (W) — запись байта              │ TapeDevice                           │
- │ 0xFF12       │ Tape: STATUS (R) — 1 = есть данные, 0 = EOF  │ TapeDevice                           │
- │ 0xFF13       │ Tape: CTRL   (W) — 1 = перемотка в начало    │ TapeDevice                           │
- │ 0xFF14–FFFF  │ Резерв (падение в _ram)                      │ Не для кода/данных                   │
- ├──────────────┼──────────────────────────────────────────────┼──────────────────────────────────────┤
- │ > 0xFFFF     │ Выход за пределы 64 КБ                       │ ArgumentOutOfRangeException          │
- └──────────────┴──────────────────────────────────────────────┴──────────────────────────────────────┘
+0x0000  .text (код) + .data (.word), размещаются подряд от LoadAddress
+        (по умолчанию 0x0000; EntryPoint обычно 0x0000)
+        |
+        |  ... свободная RAM ...
+        |
+        |  ... стек: SP (R13) = 0xFF00 после Reset(), растёт ВНИЗ ...
+        |
+0xFEFF  верхняя граница RAM для образов (RamLimit = 0xFF00)
+
+0xFF00  PrinterDevice: DATA   (W) — символ на печать
+0xFF01  PrinterDevice: STATUS (R) — 0x01 = готов
+0xFF02  PrinterDevice: RESERVED
+0xFF03  PrinterDevice: RESERVED
+
+0xFF04..0xFF0F  резерв (MemoryBus падает в _ram)
+
+0xFF10  TapeDevice: DATA_R (R) — чтение байта + сдвиг головки
+0xFF11  TapeDevice: DATA_W (W) — запись байта
+0xFF12  TapeDevice: STATUS (R) — 1 = есть данные, 0 = EOF
+0xFF13  TapeDevice: CTRL   (W) — 1 = перемотка в начало
+
+0xFF14..0xFFFF  резерв (MemoryBus падает в _ram)
+
+> 0xFFFF  выход за 64 КБ -> ArgumentOutOfRangeException
 ```
 
 **Важные уточнения:**
@@ -407,11 +424,11 @@ public interface IPeripheralDevice
 Процессор обращается к периферии только через инструкции `LDRB`/`STRB` (и `LDR`/`STR` для выровненных адресов):
 
 ```text
-ArmCpu ──ReadByte(0xFF12)──► MemoryBus ──0xFF12 in 0xFF10..0xFF13?──► TapeDevice.ReadByte(2)
-ArmCpu ◄──── status ─────── MemoryBus ◄──────── 1 (не EOF) ────────── TapeDevice
-ArmCpu ──ReadByte(0xFF10)──► MemoryBus ─────────────────────────────► TapeDevice.ReadByte(0)
-ArmCpu ◄──── byte ───────── MemoryBus ◄──────── byte + сдвиг головки ─ TapeDevice
-ArmCpu ──WriteByte(0xFF00)─► MemoryBus ──0xFF00 in 0xFF00..0xFF03?──► PrinterDevice.WriteByte(0, ch)
+ArmCpu --ReadByte(0xFF12)--> MemoryBus --0xFF12 in 0xFF10..0xFF13?--> TapeDevice.ReadByte(2)
+ArmCpu <---- status -------- MemoryBus <-------- 1 (не EOF) --------- TapeDevice
+ArmCpu --ReadByte(0xFF10)--> MemoryBus -----------------------------> TapeDevice.ReadByte(0)
+ArmCpu <---- byte ---------- MemoryBus <-------- byte + сдвиг головки TapeDevice
+ArmCpu --WriteByte(0xFF00)-> MemoryBus --0xFF00 in 0xFF00..0xFF03?--> PrinterDevice.WriteByte(0, ch)
 ```
 
 **Пример опроса ленты и печати байта:**
@@ -451,8 +468,8 @@ STRB R0, [R1, #0]       ; 0xFF00 = PRN_DATA (печать)
 Полный цикл в `Program.cs`:
 
 ```text
-.armasm → Assembler → ImageLoader.SaveImageToFile (ARM1)
-        → ImageLoader.LoadImageFromFile → RAM → ArmCpu.PC = EntryPoint → выполнение
+.armasm -> Assembler -> ImageLoader.SaveImageToFile (ARM1)
+        -> ImageLoader.LoadImageFromFile -> RAM -> ArmCpu.PC = EntryPoint -> выполнение
 ```
 
 Для обратной совместимости сырой `.bin` без сигнатуры `ARM1` загружается fallback-путём как набор 32-битных слов с адреса `0x0000`.
